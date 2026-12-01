@@ -1,0 +1,4 @@
+/bin/
+/agent-worker-supervisor
+*.test
+*.out
