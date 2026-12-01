@@ -24,3 +24,65 @@ jobs:
           "$RUNNER_TEMP/sq/bin/pip" install 'simple-q-worker==1.3.0'
           echo "$RUNNER_TEMP/sq/bin" >> "$GITHUB_PATH"
       - run: CGO_ENABLED=0 go test ./...
+
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        redis: ["7", "8"]
+    runs-on: ${{ matrix.os }}
+    services:
+      redis:
+        image: redis:${{ matrix.redis }}
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install simple-q-worker and a local redis-server
+        run: |
+          python -m venv "$RUNNER_TEMP/sq"
+          "$RUNNER_TEMP/sq/bin/pip" install 'simple-q-worker==1.3.0' redis
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server
+          sudo systemctl stop redis-server || true
+          sudo systemctl disable redis-server || true
+          echo "$RUNNER_TEMP/sq/bin" >> "$GITHUB_PATH"
+      - name: e2e against Redis ${{ matrix.redis }}
+        env:
+          REDIS_URL: redis://127.0.0.1:6379/0
+          E2E_REDIS_DISPOSABLE: "1"
+          AGENT_WORKER_BIN: ${{ runner.temp }}/sq/bin/agent-worker
+          E2E_MEASURE_PATH: ${{ runner.temp }}/e2e-measures.jsonl
+        run: CGO_ENABLED=0 go test -count=1 -timeout 25m -v ./e2e/
+      - name: Keep the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.os }}-redis-${{ matrix.redis }}
+          path: ${{ runner.temp }}/e2e-measures.jsonl
+          if-no-files-found: ignore
+
+  kind:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Kind on simple-q 1.3.0
+        run: |
+          echo "skip: this repo has no cluster manifest for the Go supervisor."
+          echo "GitHub-hosted runners do not ship kind. The stand recorded the same gap:"
+          echo "resurche_for_baground_tasks results/kind/simpleq-1.3.0/kind.json (docker and kind were not installed, kind on 1.3.0 was not run)."
+          if ! command -v kind >/dev/null 2>&1 || ! command -v docker >/dev/null 2>&1; then
+            echo "kind or docker is missing; not installing either."
+          fi
+          exit 0

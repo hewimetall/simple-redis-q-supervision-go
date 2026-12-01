@@ -41,3 +41,13 @@ CGO_ENABLED=0 go test ./...
 Нужен Linux: `memfd`, `pidfd`, cgroup v2. `CGO_ENABLED=0`.
 
 `agent-worker info --json` из пакета [simple-q-worker 1.3.0](https://pypi.org/project/simple-q-worker/) читает запись, которую написал этот супервизор. В CI пакет ставится перед `go test`. Локально то же самое: `pip install simple-q-worker==1.3.0`, чтобы `agent-worker` был в `PATH`.
+
+Сценарии на живом Redis и этом бинаре лежат в `e2e/`. Без `REDIS_URL` и `AGENT_WORKER_BIN` они пропускаются. Фикстуры App — `testdata/e2e/`. Ожидание одного ключа в Redis не длиннее 60 с. Что прогнано локально и чего CI ещё не видел: [docs/E2E.md](docs/E2E.md).
+
+Каждый такой тест делает `FLUSHDB`, а `TestX6MemoryLimits` ещё и `CONFIG SET maxmemory`. Чужой ключ (не `e2e:`, `simple_q:`, `delivery:`, `core:apalis:`, `lock:`) останавливает прогон. `E2E_REDIS_DISPOSABLE=1` снимает эту проверку и разрешает стереть базу как есть.
+
+```sh
+REDIS_URL=redis://127.0.0.1:6379/0 \
+AGENT_WORKER_BIN=/path/to/venv/bin/agent-worker \
+CGO_ENABLED=0 go test -count=1 -timeout 25m ./e2e/
+```
