@@ -39,3 +39,5 @@ CGO_ENABLED=0 go test ./...
 ```
 
 Нужен Linux: `memfd`, `pidfd`, cgroup v2. `CGO_ENABLED=0`.
+
+`agent-worker info --json` из пакета [simple-q-worker 1.3.0](https://pypi.org/project/simple-q-worker/) читает запись, которую написал этот супервизор. В CI пакет ставится перед `go test`. Локально то же самое: `pip install simple-q-worker==1.3.0`, чтобы `agent-worker` был в `PATH`.
