@@ -122,7 +122,7 @@ func execWorker(args []string) error {
 		return err
 	}
 	argv := append([]string{bin}, args...)
-	if err := syscall.Exec(bin, argv, os.Environ()); err != nil {
+	if err := syscall.Exec(bin, argv, supervisor.PythonLibraryEnv(os.Environ(), bin)); err != nil {
 		return fmt.Errorf("exec %s: %w", bin, err)
 	}
 	return nil

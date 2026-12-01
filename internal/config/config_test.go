@@ -56,6 +56,23 @@ func TestFactoryEnv(t *testing.T) {
 	}
 }
 
+func TestHeartbeatAcceptsLeadingPlus(t *testing.T) {
+	t.Setenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+	t.Setenv("SIMPLE_Q_HEARTBEAT_SECS", "+15")
+	t.Setenv("SIMPLE_Q_MISSED_HEARTBEATS", "+4")
+	cfg, err := Load(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HeartbeatSecs != 15 || cfg.MissedHeartbeats != 4 {
+		t.Fatal(cfg)
+	}
+	t.Setenv("SIMPLE_Q_HEARTBEAT_SECS", "+0")
+	if _, err := Load(nil, nil); err == nil {
+		t.Fatal("zero stays illegal")
+	}
+}
+
 func TestRatioOrder(t *testing.T) {
 	t.Setenv("REDIS_URL", "redis://127.0.0.1:6379/0")
 	t.Setenv("SIMPLE_Q_MEMORY_SOFT_RATIO", "0.99")

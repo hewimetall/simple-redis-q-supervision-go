@@ -4,6 +4,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,9 @@ if [ "$1" = "metrics" ]; then
 fi
 if [ "$mode" = "drain" ]; then
   trap 'printf "drained\n" >> "$out"; exit 0' USR1
+fi
+if [ "$mode" = "hold" ]; then
+  trap 'printf "drained\n" >> "$out"; i=0; while [ "$i" -lt 40 ]; do sleep 0.1; i=$((i + 1)); done; exit 0' USR1
 fi
 {
   printf 'argv:%s\n' "$*"
@@ -72,7 +76,19 @@ backoff)
   if [ "$n" -ge 2 ]; then
     exit 3
   fi
+  sleep 0.4
   exit 1
+  ;;
+fastfail)
+  exit 1
+  ;;
+hold)
+  i=0
+  while [ "$i" -lt 300 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  exit 0
   ;;
 drain)
   # dash runs a trap after the current external sleep, so the waits stay short.
@@ -223,6 +239,7 @@ func TestRecycleThenFatal(t *testing.T) {
 
 func TestBackoffBeforeRestart(t *testing.T) {
 	opts, out, _ := prepare(t, "backoff")
+	opts.StartupWindow = 200 * time.Millisecond
 	start := time.Now()
 	err := Run(context.Background(), opts)
 	elapsed := time.Since(start)
@@ -238,6 +255,89 @@ func TestBackoffBeforeRestart(t *testing.T) {
 	count, err := os.ReadFile(out + ".count")
 	if err != nil || strings.TrimSpace(string(count)) != "2" {
 		t.Fatalf("count %q %v", count, err)
+	}
+}
+
+func TestFastFirstExitStopsSupervisor(t *testing.T) {
+	opts, _, _ := prepare(t, "fastfail")
+	start := time.Now()
+	err := Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "worker process failed at startup") {
+		t.Fatal(err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("startup failure waited %s", time.Since(start))
+	}
+}
+
+func TestSpawnErrorStopsOtherSlots(t *testing.T) {
+	opts, _, _ := prepare(t, "drain")
+	opts.Processes = 2
+	testSpawnErr = func(slot uint32) error {
+		if slot == 0 {
+			return errors.New("fork failed: pids.max")
+		}
+		return nil
+	}
+	t.Cleanup(func() { testSpawnErr = nil })
+	start := time.Now()
+	err := Run(context.Background(), opts)
+	if err == nil || !strings.Contains(err.Error(), "pids.max") {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("supervisor stayed up for %s", time.Since(start))
+	}
+}
+
+func TestDrainKeepsHeartbeatUntilChildrenExit(t *testing.T) {
+	opts, out, _ := prepare(t, "hold")
+	opts.Heartbeat = 1
+	addr := mustMini(t, opts.RedisURL)
+	client := redis.NewClient(&redis.Options{Addr: addr, Protocol: 2})
+	t.Cleanup(func() { _ = client.Close() })
+	key := record.Key(record.Member("testhost", uint32(os.Getpid())))
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), opts) }()
+	waitFor(t, out, "argv:", done)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(6 * time.Second)
+	saw := false
+	for time.Now().Before(deadline) {
+		got, err := client.HGetAll(context.Background(), key).Result()
+		if err == nil {
+			for name, value := range got {
+				if strings.HasPrefix(name, "child:") && strings.Contains(value, `"state":"draining"`) && strings.Contains(value, `"reason":"shutdown"`) {
+					saw = true
+					break
+				}
+			}
+		}
+		if saw {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("supervisor finished before draining:shutdown was published: %v", err)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if !saw {
+		t.Fatal("draining:shutdown was not published while the child was still exiting")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor did not stop after the child exited")
+	}
+	n, err := client.Exists(context.Background(), key).Result()
+	if err != nil || n != 0 {
+		t.Fatalf("hash remained after shutdown: %d %v", n, err)
 	}
 }
 

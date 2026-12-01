@@ -118,7 +118,7 @@ func ChildCommand(spec ChildSpec) *exec.Cmd {
 		env = setEnv(env, "SIMPLE_Q_PARENT_PIDFD", strconv.Itoa(next))
 	}
 	cmd.ExtraFiles = extra
-	cmd.Env = env
+	cmd.Env = PythonLibraryEnv(env, spec.Bin)
 	return cmd
 }
 
@@ -137,7 +137,7 @@ func MetricsCommand(bin, promDir string) *exec.Cmd {
 	} {
 		env = setEnv(env, key, promDir)
 	}
-	cmd.Env = env
+	cmd.Env = PythonLibraryEnv(env, bin)
 	return cmd
 }
 

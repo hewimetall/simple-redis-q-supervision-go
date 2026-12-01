@@ -1,6 +1,6 @@
 module github.com/hewimetall/simple-redis-q-supervision-go
 
-go 1.22.2
+go 1.27.0
 
 require (
 	github.com/alecthomas/kong v0.9.0

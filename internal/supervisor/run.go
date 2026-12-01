@@ -102,14 +102,21 @@ func Run(ctx context.Context, opts Options) error {
 	requestStop := func() { once.Do(func() { close(stop) }) }
 
 	roster := newRoster()
+	// heartDone is not the drain signal. Rust keeps publishing until every
+	// slot has returned, then forgets the record. Closing this on SIGTERM
+	// would hide draining:shutdown and drop the supervisor from info while
+	// children are still finishing a task.
+	heartDone := make(chan struct{})
+	var stopHeartOnce sync.Once
+	stopHeart := func() { stopHeartOnce.Do(func() { close(heartDone) }) }
 	var heartStop sync.WaitGroup
 	heartStop.Add(1)
 	go func() {
 		defer heartStop.Done()
-		heartbeat(ctx, stop, opts, roster)
+		heartbeat(heartDone, opts, roster)
 	}()
 	defer func() {
-		requestStop()
+		stopHeart()
 		heartStop.Wait()
 		retire(opts)
 	}()
@@ -131,8 +138,11 @@ func Run(ctx context.Context, opts Options) error {
 		group.Go(func() (err error) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					requestStop()
 					err = fmt.Errorf("supervisor slot panicked: %v", recovered)
+				}
+				if err != nil {
+					slog.Error("stopping supervisor", "error", err)
+					requestStop()
 				}
 			}()
 			return superviseSlot(slotCtx{
@@ -153,11 +163,11 @@ func Run(ctx context.Context, opts Options) error {
 	err = group.Wait()
 	requestStop()
 	watcher.Wait()
-	if err != nil {
-		slog.Error("stopping supervisor", "error", err)
-	}
 	return err
 }
+
+// testSpawnErr injects a fork failure for one slot. Production leaves it nil.
+var testSpawnErr func(slot uint32) error
 
 type slotCtx struct {
 	index       uint32
@@ -174,6 +184,8 @@ type slotCtx struct {
 
 func superviseSlot(slot slotCtx) error {
 	backoff := time.Second
+	first := true
+	window := slot.opts.startupWindow()
 	for {
 		if stopped(slot.stop) {
 			return nil
@@ -182,6 +194,11 @@ func superviseSlot(slot slotCtx) error {
 			return fmt.Errorf("failed to reset slot gauges: %w", err)
 		}
 		slot.digits.Reset(slot.index)
+		if testSpawnErr != nil {
+			if err := testSpawnErr(slot.index); err != nil {
+				return fmt.Errorf("failed to spawn a worker process: %w", err)
+			}
+		}
 		cmd := ChildCommand(ChildSpec{
 			Bin:         slot.opts.WorkerBin,
 			App:         slot.opts.App,
@@ -200,6 +217,7 @@ func superviseSlot(slot slotCtx) error {
 		if err != nil {
 			return fmt.Errorf("failed to spawn a worker process: %w", err)
 		}
+		startedAt := time.Now()
 		pid := uint32(cmd.Process.Pid)
 		slog.Info("worker process started", "index", slot.index, "pid", pid)
 		slot.roster.Start(slot.index, pid)
@@ -233,12 +251,20 @@ func superviseSlot(slot slotCtx) error {
 		switch policy.ClassifyChildExit(success, exitCode) {
 		case policy.Recycle:
 			slog.Info("worker process recycled", "index", slot.index, "pid", pid)
+			first = false
 			backoff = time.Second
 		case policy.Fatal:
 			slog.Error("tracing configuration is invalid", "index", slot.index, "pid", pid)
 			slot.requestStop()
 			return errors.New("tracing configuration is invalid")
 		default:
+			lived := time.Since(startedAt)
+			if first && window > 0 && lived < window {
+				slog.Error("worker process failed at startup", "index", slot.index, "pid", pid, "status", exited, "lifetime", lived)
+				slot.requestStop()
+				return errors.New("worker process failed at startup")
+			}
+			first = false
 			slog.Warn("worker process exited", "index", slot.index, "pid", pid, "status", exited)
 			if !sleepOrStop(slot.stop, backoff) {
 				return nil
@@ -447,13 +473,19 @@ func (m *memoryFile) rewrite() {
 	}
 }
 
-func heartbeat(ctx context.Context, stop <-chan struct{}, opts Options, roster *Roster) {
+func heartbeat(done <-chan struct{}, opts Options, roster *Roster) {
 	period := time.Duration(opts.Heartbeat) * time.Second
 	if period < time.Second {
 		period = time.Second
 	}
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-done
+		cancel()
+	}()
 	var client *redis.Client
 	defer func() {
 		if client != nil {
@@ -462,7 +494,7 @@ func heartbeat(ctx context.Context, stop <-chan struct{}, opts Options, roster *
 	}()
 	var started uint64
 	for {
-		if stopped(stop) || ctx.Err() != nil {
+		if stopped(done) {
 			return
 		}
 		if client == nil {
@@ -475,15 +507,16 @@ func heartbeat(ctx context.Context, stop <-chan struct{}, opts Options, roster *
 		}
 		if client != nil {
 			if err := publishOnce(ctx, client, opts, roster, &started); err != nil {
+				if stopped(done) {
+					return
+				}
 				slog.Warn("supervisor heartbeat failed", "error", err)
 				_ = client.Close()
 				client = nil
 			}
 		}
 		select {
-		case <-stop:
-			return
-		case <-ctx.Done():
+		case <-done:
 			return
 		case <-ticker.C:
 		}

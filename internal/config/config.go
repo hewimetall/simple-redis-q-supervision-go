@@ -107,7 +107,7 @@ func readU64(name string, fallback uint64, positive bool) (uint64, error) {
 	if !ok {
 		return fallback, nil
 	}
-	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64)
+	value, err := parseU64(raw)
 	if err != nil {
 		return 0, fmt.Errorf("%s=%s does not parse as an integer", name, raw)
 	}
@@ -115,6 +115,13 @@ func readU64(name string, fallback uint64, positive bool) (uint64, error) {
 		return 0, fmt.Errorf("%s must be greater than zero", name)
 	}
 	return value, nil
+}
+
+// parseU64 accepts the leading '+' that Rust's u64 parser accepts.
+func parseU64(raw string) (uint64, error) {
+	text := strings.TrimSpace(raw)
+	text = strings.TrimPrefix(text, "+")
+	return strconv.ParseUint(text, 10, 64)
 }
 
 func readRatio(name string, fallback float64) (float64, error) {

@@ -22,13 +22,15 @@ CGO_ENABLED=0 go build -trimpath \
 
 Ребёнок ищется так: `AGENT_WORKER_BIN`, иначе `agent-worker.bin` рядом с этим бинарём (раскладка wheel), иначе `agent-worker` в `PATH`. Путь, который указывает на сам супервизор, отвергается.
 
+Перед запуском ELF читается `pyvenv.cfg` на уровень выше каталога бинаря. Если там есть `home` и рядом лежит `libpython` нужного minor из `version`, этот каталог добавляется в начало `LD_LIBRARY_PATH`. Так же делает shell-launcher: в uv-venv без этого ребёнок не находит `libpython3.X.so.1.0`. То же окружение получают `metrics`, `info` и `admin`.
+
 ```sh
 AGENT_WORKER_BIN=/usr/local/bin/agent-worker.bin \
   REDIS_URL=redis://127.0.0.1:6379 \
   bin/agent-worker-supervisor worker --app demo:create --queues default
 ```
 
-`--child` и любая команда кроме `worker` передаются бинарю ребёнка через `exec`. Так этот бинарь может стоять на месте launcher-а, не забирая себе очередь.
+`--child` и любая команда кроме `worker` передаются бинарю ребёнка через `exec`, уже с этим `LD_LIBRARY_PATH`.
 
 ## Тесты
 
