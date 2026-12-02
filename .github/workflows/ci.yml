@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install simple-q-worker
+        run: |
+          python -m venv "$RUNNER_TEMP/sq"
+          "$RUNNER_TEMP/sq/bin/pip" install 'simple-q-worker==1.3.0'
+          echo "$RUNNER_TEMP/sq/bin" >> "$GITHUB_PATH"
+      - run: CGO_ENABLED=0 go test ./...

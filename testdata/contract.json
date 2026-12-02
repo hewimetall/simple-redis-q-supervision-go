@@ -1,0 +1,37 @@
+{
+  "child_argv": [
+    "worker",
+    "--child",
+    "--app",
+    "demo:create",
+    "--factory",
+    "--queues",
+    "default,bulk",
+    "--concurrency",
+    "4",
+    "--max-tasks-per-process",
+    "500"
+  ],
+  "child_env": {
+    "AGENT_WORKER_CHILD": "1",
+    "SIMPLE_Q_SLOT": "2",
+    "SIMPLE_Q_SLOT_FD": "3",
+    "SIMPLE_Q_PARENT_PIDFD": "4",
+    "PROMETHEUS_MULTIPROC_DIR": "/tmp/prom",
+    "prometheus_multiproc_dir": "/tmp/prom",
+    "DRAMATIQ_PROM_DB": "/tmp/prom",
+    "dramatiq_prom_db": "/tmp/prom"
+  },
+  "exits": [
+    {"success": true, "code": 0, "action": "recycle"},
+    {"success": false, "code": 3, "action": "fatal"},
+    {"success": false, "code": 2, "action": "restart"},
+    {"success": false, "code": 1, "action": "restart"},
+    {"success": false, "code": null, "action": "restart"}
+  ],
+  "backoff_seconds": [1, 2, 4, 8, 16, 30, 30],
+  "redis": {
+    "supervisors": "simple_q:supervisors",
+    "key": "simple_q:supervisor:{host}.{pid}"
+  }
+}
